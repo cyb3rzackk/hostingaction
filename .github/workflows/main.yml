@@ -11,30 +11,77 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # Step 1: Checkout Repository
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Upload Files to EC2
-        uses: easingthemes/ssh-deploy@main
+      # Step 2: Setup SSH Connection
+      - name: Setup SSH
         env:
-          SSH_PRIVATE_KEY: ${{ secrets.EC2_SSH_KEY }}
-          REMOTE_HOST: ${{ secrets.HOST_DNS }}
-          REMOTE_USER: ${{ secrets.USERNAME }}
-          TARGET: ${{ secrets.TARGET_DIR }}
-          SOURCE: ./
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          HOST_DNS: ${{ secrets.HOST_DNS }}
+          USERNAME: ${{ secrets.USERNAME }}
+        run: |
+          set -e
 
-      - name: Execute Commands on EC2
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.HOST_DNS }}
-          username: ${{ secrets.USERNAME }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script: |
-            sudo apt update
-            sudo apt install nginx -y
-            sudo systemctl enable nginx
-            sudo systemctl start nginx
+          mkdir -p ~/.ssh
 
-            sudo cp -r /home/ubuntu/website/. /var/www/html/
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/ec2_key
+          chmod 600 ~/.ssh/ec2_key
 
-            sudo systemctl restart nginx
+          ssh-keyscan -H "$HOST_DNS" >> ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/ec2_key \
+            -o IdentitiesOnly=yes \
+            "$USERNAME@$HOST_DNS" \
+            "echo SSH connection successful"
+
+      # Step 3: Install Nginx and Create Directory
+      - name: Prepare EC2 Server
+        env:
+          HOST_DNS: ${{ secrets.HOST_DNS }}
+          USERNAME: ${{ secrets.USERNAME }}
+          TARGET_DIR: ${{ secrets.TARGET_DIR }}
+        run: |
+          set -e
+
+          ssh -i ~/.ssh/ec2_key \
+            "$USERNAME@$HOST_DNS" \
+            "sudo apt-get update &&
+             sudo apt-get install -y nginx &&
+             sudo systemctl enable --now nginx &&
+             mkdir -p '$TARGET_DIR'"
+
+      # Step 4: Upload Website Files
+      - name: Upload Website to EC2
+        env:
+          HOST_DNS: ${{ secrets.HOST_DNS }}
+          USERNAME: ${{ secrets.USERNAME }}
+          TARGET_DIR: ${{ secrets.TARGET_DIR }}
+        run: |
+          set -euo pipefail
+
+          tar --exclude=.git \
+              --exclude=.github \
+              -czf - . |
+          ssh -i ~/.ssh/ec2_key \
+            "$USERNAME@$HOST_DNS" \
+            "tar -xzf - -C '$TARGET_DIR'"
+
+      # Step 5: Deploy Website
+      - name: Deploy Website with Nginx
+        env:
+          HOST_DNS: ${{ secrets.HOST_DNS }}
+          USERNAME: ${{ secrets.USERNAME }}
+          TARGET_DIR: ${{ secrets.TARGET_DIR }}
+        run: |
+          set -e
+
+          ssh -i ~/.ssh/ec2_key \
+            "$USERNAME@$HOST_DNS" \
+            "sudo find /var/www/html -mindepth 1 -maxdepth 1 -exec rm -rf {} + &&
+             sudo cp -a '$TARGET_DIR'/. /var/www/html/ &&
+             sudo nginx -t &&
+             sudo systemctl restart nginx"
+
+          echo "Website deployed successfully!"
